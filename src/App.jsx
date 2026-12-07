@@ -312,6 +312,40 @@ export default function App() {
     notify('Blocker cleared and task resumed in hierarchy.');
   };
 
+  const handleRebalanceTask = (taskId, newAssigneeId) => {
+    const newAssignee = hierarchy.find((h) => h.id === newAssigneeId);
+    if (!newAssignee) return;
+    let movedTitle = '';
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== taskId || t.assigneeId === newAssignee.id) return t;
+        movedTitle = t.title;
+        const prevOwner = hierarchy.find((h) => h.id === t.assigneeId);
+        return {
+          ...t,
+          assigneeId: newAssignee.id,
+          centre:
+            newAssignee.centre === 'R&I DIRECTORATE' || newAssignee.centre === 'INSTITUTION'
+              ? t.centre
+              : newAssignee.centre,
+          lineage: [
+            ...(t.lineage || []),
+            {
+              level: activeUser.level,
+              actorId: activeUser.id,
+              action: `Rebalanced from ${prevOwner?.name || 'previous owner'} to ${newAssignee.name}`,
+              time: 'Just now',
+              status: 'Cascaded',
+            },
+          ],
+        };
+      })
+    );
+    if (movedTitle) {
+      notify(`Rebalanced "${movedTitle}" to ${newAssignee.name} (${newAssignee.centre}).`);
+    }
+  };
+
   const handleCreateTask = ({ title, description, recipientId, stage, priority, dueDate, estimatedHours }) => {
     const recipient = hierarchy.find((h) => h.id === recipientId);
     if (!recipient) return;
@@ -1021,6 +1055,7 @@ export default function App() {
             onInspectTask={setInspectedTask}
             onReviewDailyReport={handleReviewDailyReport}
             onResolveBlocker={handleResolveBlocker}
+            onRebalanceTask={handleRebalanceTask}
           />
         )}
 
@@ -1135,7 +1170,7 @@ export default function App() {
 
       {/* ★ Task Lineage & Stage Output Drawer */}
       <TaskLineageDrawer
-        task={inspectedTask}
+        task={inspectedTask ? tasks.find((t) => t.id === inspectedTask.id) || inspectedTask : null}
         hierarchy={hierarchy}
         onClose={() => setInspectedTask(null)}
         onOpenDailyWorkflow={() => {
