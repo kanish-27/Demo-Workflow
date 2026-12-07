@@ -584,7 +584,6 @@ export default function App() {
     const meetingId = `mtg-${Date.now()}`;
     const safeSlug = teamId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 18);
     const roomName = `StrataFlow-${safeSlug}-${Date.now().toString(36)}`;
-    const targetChannel = channel || 'General';
     const newMeeting = {
       id: meetingId,
       title: title.trim(),
@@ -592,40 +591,24 @@ export default function App() {
       status: startNow ? 'Live' : 'Scheduled',
       scheduledFor: startNow ? `Today · ${nowTime}` : scheduledFor || `Today · ${nowTime}`,
       createdById: activeUser.id,
-      channel: targetChannel,
+      channel: channel || 'General',
       agenda: agenda.trim() || 'Team sync and deliverable discussion.',
       attendees: [activeUser.id],
+      reports: [],
     };
 
+    let targetTeamName = 'team';
     setTeams((prev) =>
-      prev.map((team) =>
-        team.id === teamId
-          ? {
-              ...team,
-              meetings: [newMeeting, ...(team.meetings || [])],
-              messages: [
-                ...team.messages,
-                {
-                  id: `tm-${Date.now()}`,
-                  channel: targetChannel,
-                  senderId: activeUser.id,
-                  time: `Today · ${nowTime}`,
-                  subject: `Team Meeting: ${newMeeting.title}`,
-                  tag: 'Meeting',
-                  pinned: false,
-                  meetingId,
-                  attachedTaskId: null,
-                  attachment: null,
-                  text: `${activeUser.name} ${startNow ? 'started an in-app team meeting' : `scheduled a team meeting (${newMeeting.scheduledFor})`}: ${newMeeting.agenda}`,
-                  reactions: {},
-                  replies: [],
-                },
-              ],
-            }
-          : team
-      )
+      prev.map((team) => {
+        if (team.id !== teamId) return team;
+        targetTeamName = team.name;
+        return {
+          ...team,
+          meetings: [newMeeting, ...(team.meetings || [])],
+        };
+      })
     );
-    notify(`Meeting "${newMeeting.title}" posted to #${targetChannel}.`);
+    notify(`Meeting "${newMeeting.title}" created in Live Calls for ${targetTeamName}.`);
     return newMeeting;
   };
 
@@ -666,6 +649,163 @@ export default function App() {
       )
     );
     notify('Team meeting marked as ended.');
+  };
+
+  const handleSubmitMeetingReport = (
+    teamId,
+    meetingId,
+    { sectionLabel, taskId, stage, hours, summary, actionItems, syncToDailyReport }
+  ) => {
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const linkedTask = tasks.find((t) => t.id === taskId);
+    const reportRecord = {
+      id: `mrep-${Date.now()}`,
+      authorId: activeUser.id,
+      time: `Today · ${nowTime}`,
+      sectionLabel: sectionLabel?.trim() || linkedTask?.title || 'Team Session',
+      taskId: taskId || null,
+      stage: stage || 'Execution',
+      hours: Number(hours) || 1,
+      summary: summary.trim(),
+      actionItems: actionItems?.trim() || '',
+      status: 'Submitted',
+    };
+
+    setTeams((prev) =>
+      prev.map((team) =>
+        team.id === teamId
+          ? {
+              ...team,
+              meetings: (team.meetings || []).map((m) =>
+                m.id === meetingId
+                  ? { ...m, reports: [reportRecord, ...(m.reports || [])] }
+                  : m
+              ),
+            }
+          : team
+      )
+    );
+
+    if (syncToDailyReport && activeUser.level === 4) {
+      const targetTask = linkedTask || tasks.find((t) => t.assigneeId === activeUser.id) || tasks[0];
+      const entryObj = {
+        taskId: targetTask?.id || 'session-task',
+        taskTitle: reportRecord.sectionLabel,
+        stage: reportRecord.stage,
+        hours: reportRecord.hours,
+        progressAfter: targetTask?.progress ?? 50,
+        statusAfter: targetTask?.status === 'Accepted' ? 'Accepted' : 'In progress',
+        notes: `${reportRecord.summary}${reportRecord.actionItems ? ` | Next: ${reportRecord.actionItems}` : ''}`,
+        blocker: '',
+      };
+      const logKey = `${activeUser.id}::${DEMO_TODAY}`;
+      setDailyLogs((prev) => {
+        const current = prev[logKey] || {
+          date: DEMO_TODAY,
+          personId: activeUser.id,
+          status: 'Draft',
+          reviewedBy: '',
+          reviewNote: '',
+          nextDayPlan: '',
+          issuesForHead: '',
+          entries: [],
+        };
+        return {
+          ...prev,
+          [logKey]: {
+            ...current,
+            status: 'Awaiting review',
+            nextDayPlan: reportRecord.actionItems || current.nextDayPlan || 'Follow up on section deliverables',
+            entries: [
+              ...current.entries,
+              { id: `e-${Date.now()}`, time: nowTime, ...entryObj },
+            ],
+          },
+        };
+      });
+      if (targetTask) {
+        setTasks((prev) =>
+          prev.map((t) => {
+            if (t.id !== targetTask.id) return t;
+            const nextBreakdown = { ...t.stageBreakdown };
+            if (Object.prototype.hasOwnProperty.call(nextBreakdown, reportRecord.stage)) {
+              nextBreakdown[reportRecord.stage] =
+                Number(nextBreakdown[reportRecord.stage] || 0) + Number(reportRecord.hours);
+            }
+            return { ...t, stageBreakdown: nextBreakdown };
+          })
+        );
+      }
+    }
+
+    notify(
+      `Report submitted for "${reportRecord.sectionLabel}"${
+        syncToDailyReport && activeUser.level === 4 ? ' & sent to L3 Daily Reports.' : '.'
+      }`
+    );
+  };
+
+  const handleSubmitSectionDailyReport = ({ taskId, sectionLabel, stage, hours, summary, nextDayPlan, blocker }) => {
+    const targetTask = tasks.find((t) => t.id === taskId);
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const titleLabel = sectionLabel?.trim() || targetTask?.title || 'Section Deliverable';
+    const entry = {
+      id: `e-${Date.now()}`,
+      time: nowTime,
+      taskId: targetTask?.id || 'section-report',
+      taskTitle: titleLabel,
+      stage: stage || targetTask?.stage || 'Execution',
+      hours: Number(hours) || 1.5,
+      progressAfter: targetTask?.progress ?? 50,
+      statusAfter: blocker ? 'Blocked' : 'In progress',
+      notes: summary.trim(),
+      blocker: blocker?.trim() || '',
+    };
+
+    const key = `${activeUser.id}::${DEMO_TODAY}`;
+    setDailyLogs((prev) => {
+      const existing = prev[key] || {
+        date: DEMO_TODAY,
+        personId: activeUser.id,
+        status: 'Draft',
+        reviewedBy: '',
+        reviewNote: '',
+        nextDayPlan: '',
+        issuesForHead: '',
+        entries: [],
+      };
+      return {
+        ...prev,
+        [key]: {
+          ...existing,
+          status: 'Awaiting review',
+          nextDayPlan: nextDayPlan?.trim() || existing.nextDayPlan || 'Continue section milestones',
+          issuesForHead: blocker?.trim() || existing.issuesForHead || '',
+          entries: [...existing.entries, entry],
+        },
+      };
+    });
+
+    if (targetTask) {
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== targetTask.id) return t;
+          const nextBreakdown = { ...t.stageBreakdown };
+          if (Object.prototype.hasOwnProperty.call(nextBreakdown, entry.stage)) {
+            nextBreakdown[entry.stage] = Number(nextBreakdown[entry.stage] || 0) + Number(entry.hours);
+          }
+          return {
+            ...t,
+            stage: entry.stage,
+            status: blocker ? 'Blocked' : t.status,
+            blockerNote: blocker?.trim() || t.blockerNote,
+            stageBreakdown: nextBreakdown,
+          };
+        })
+      );
+    }
+
+    notify(`Section report for "${titleLabel}" submitted to L3 Centre Head.`);
   };
 
   const handleStartOrSelectDirectChat = (peerId) => {
@@ -1172,6 +1312,7 @@ export default function App() {
             onCreateTeamMeeting={handleCreateTeamMeeting}
             onJoinTeamMeeting={handleJoinTeamMeeting}
             onEndTeamMeeting={handleEndTeamMeeting}
+            onSubmitMeetingReport={handleSubmitMeetingReport}
             onStartDirectChat={handleStartOrSelectDirectChat}
             onSendDirectMessage={handleSendDirectMessage}
             onInspectTask={setInspectedTask}
@@ -1221,6 +1362,7 @@ export default function App() {
           <DailyReportsView
             activeUser={activeUser}
             hierarchy={hierarchy}
+            tasks={tasks}
             dailyLogs={dailyLogs}
             onViewDay={(personId, dateIso) => {
               setInspectedPersonId(personId);
@@ -1228,6 +1370,7 @@ export default function App() {
               setActiveTab('daily-workflow');
             }}
             onReviewDailyReport={handleReviewDailyReport}
+            onSubmitSectionReport={handleSubmitSectionDailyReport}
           />
         )}
 

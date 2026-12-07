@@ -1,7 +1,5 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowRightLeft,
   AtSign,
   Calendar,
   CheckCircle2,
@@ -15,8 +13,8 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
+  PhoneCall,
   Pin,
-  Play,
   Plus,
   Reply,
   Search,
@@ -31,7 +29,7 @@ import {
 } from 'lucide-react';
 import { StarBadge, StatusPill } from './SharedUI';
 import JitsiMeetingEmbed from './JitsiMeetingEmbed';
-import { SAMPLE_CHAT_FILES, getCapacityTone } from '../data/workflowData';
+import { SAMPLE_CHAT_FILES, WORKFLOW_STAGES, getCapacityTone } from '../data/workflowData';
 
 function getMemberLoadPct(person, tasks) {
   const openTasks = tasks.filter((t) => t.assigneeId === person.id && t.status !== 'Accepted');
@@ -49,7 +47,6 @@ const MESSAGE_TAGS = [
   { id: 'Blocker Alert', label: 'Blocker Alert', badge: 'bg-red-50 text-red-700 border-red-200' },
   { id: 'Deliverable', label: 'Deliverable', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
   { id: 'Assignment', label: 'Assignment', badge: 'bg-amber-50 text-amber-800 border-amber-200' },
-  { id: 'Meeting', label: 'Team Meeting', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
 ];
 
 const QUICK_EMOJIS = ['👍', '✅', '👀', '🚀', '⚠️', '👏'];
@@ -71,6 +68,7 @@ export function TeamsWorkspaceView({
   onCreateTeamMeeting,
   onJoinTeamMeeting,
   onEndTeamMeeting,
+  onSubmitMeetingReport,
   onStartDirectChat,
   onSendDirectMessage,
   onInspectTask,
@@ -92,15 +90,18 @@ export function TeamsWorkspaceView({
 
   const visibleDms = directChats.filter((dm) => dm.participants.includes(activeUser.id));
 
-  // Mode: 'channel' | 'dm'
+  // Top-level MS Teams App Rail: 'chat' (Channels & DMs) | 'calls' (Live Meetings & Calls)
+  const [workspaceArea, setWorkspaceArea] = useState('chat');
   const [chatMode, setChatMode] = useState('channel');
   const [selectedTeamId, setSelectedTeamId] = useState(visibleTeams[0]?.id || teams[0]?.id || '');
   const [selectedChannel, setSelectedChannel] = useState('General');
   const [selectedDmId, setSelectedDmId] = useState(visibleDms[0]?.id || directChats[0]?.id || '');
-  const [channelTab, setChannelTab] = useState('posts'); // 'posts' | 'meetings' | 'tasks' | 'members'
+  const [channelTab, setChannelTab] = useState('posts'); // 'posts' | 'tasks' | 'members'
   const [activeMeetingId, setActiveMeetingId] = useState(null);
-  const [showSideChat, setShowSideChat] = useState(true);
+  const [showSideChat, setShowSideChat] = useState(false);
   const [showCreateMeetingModal, setShowCreateMeetingModal] = useState(false);
+  const [reportTargetMeeting, setReportTargetMeeting] = useState(null);
+  const fullscreenMeetingRef = useRef(null);
 
   const [railQuery, setRailQuery] = useState('');
   const [msgSearch, setMsgSearch] = useState('');
@@ -135,17 +136,37 @@ export function TeamsWorkspaceView({
   const teamChannels = selectedTeam?.channels || ['General', 'Stage Handoffs', 'Blockers & Approvals'];
   const activeChannel = teamChannels.includes(selectedChannel) ? selectedChannel : 'General';
   const teamMeetings = selectedTeam?.meetings || [];
-  const liveMeetings = teamMeetings.filter((m) => m.status === 'Live');
+  const totalLiveCallsCount = visibleTeams.reduce(
+    (sum, t) => sum + (t.meetings || []).filter((m) => m.status === 'Live').length,
+    0
+  );
   const activeMeeting =
-    chatMode === 'channel' && selectedTeam
+    workspaceArea === 'calls' && selectedTeam
       ? teamMeetings.find((m) => m.id === activeMeetingId && m.status !== 'Ended') || null
       : null;
 
-  const handleJoinMeeting = (meeting) => {
-    if (!selectedTeam || !meeting) return;
-    onJoinTeamMeeting?.(selectedTeam.id, meeting.id, activeUser.id);
+  const handleJoinMeeting = (meeting, teamOverride) => {
+    const targetTeam = teamOverride || selectedTeam;
+    if (!targetTeam || !meeting) return;
+    setSelectedTeamId(targetTeam.id);
+    onJoinTeamMeeting?.(targetTeam.id, meeting.id, activeUser.id);
     setActiveMeetingId(meeting.id);
-    setChatMode('channel');
+    setWorkspaceArea('calls');
+  };
+
+  const handleInstantMeetNow = (teamOverride) => {
+    const targetTeam = teamOverride || selectedTeam;
+    if (!targetTeam || !onCreateTeamMeeting) return;
+    const created = onCreateTeamMeeting(targetTeam.id, {
+      title: `${targetTeam.name} — Live Call`,
+      agenda: 'Instant live team call & collaboration session.',
+      startNow: true,
+    });
+    if (created) {
+      setSelectedTeamId(targetTeam.id);
+      setActiveMeetingId(created.id);
+      setWorkspaceArea('calls');
+    }
   };
 
   const selectedDm = visibleDms.find((d) => d.id === selectedDmId) || visibleDms[0] || null;
@@ -270,40 +291,100 @@ export function TeamsWorkspaceView({
     <div className="space-y-2.5">
       {/* Microsoft Teams-Style Full-Height Workspace */}
       <div className="rounded-xl bg-white border border-slate-200 shadow-[0_1px_4px_rgba(15,23,42,0.05)] overflow-hidden flex flex-col lg:flex-row h-[calc(100vh-10.5rem)] min-h-[620px]">
-        {/* LEFT RAIL: Direct Messages + Teams & Channels */}
-        <aside className="w-full lg:w-72 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/80 flex flex-col shrink-0 max-h-64 lg:max-h-none">
-          {/* Rail Search & Create Team */}
-          <div className="p-3 border-b border-slate-200 bg-white space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                  Teams &amp; Chat
-                </span>
-                <StarBadge compact label="★ MS Teams UI" />
+        {/* UNIFIED CLEAN LIGHT SIDEBAR WITH SEGMENTED SWITCHER (Chat & Teams | Live Calls) */}
+        <aside className="w-full lg:w-72 border-b lg:border-b-0 lg:border-r border-slate-200 bg-slate-50/80 flex flex-col shrink-0 max-h-72 lg:max-h-none">
+          {/* Clean Segmented Mode Switcher */}
+          <div className="px-3 pt-3 pb-2 bg-white border-b border-slate-200 space-y-2.5">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceArea('chat');
+                  setActiveMeetingId(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  workspaceArea === 'chat'
+                    ? 'bg-white text-[#2563EB] shadow-xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>Chat</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setWorkspaceArea('calls')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  workspaceArea === 'calls'
+                    ? 'bg-white text-[#2563EB] shadow-xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5 shrink-0" />
+                <span>Live Calls</span>
+                {totalLiveCallsCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-mono-tabular font-bold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    {totalLiveCallsCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {workspaceArea === 'chat' ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                      Teams &amp; Chat
+                    </span>
+                    <StarBadge compact label="★ MS Teams" />
+                  </div>
+                  {canCreateTeam && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateModal(true)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#2563EB] text-white text-[11px] font-semibold hover:bg-[#1D4ED8] cursor-pointer"
+                      title="Create Work Team"
+                    >
+                      <Plus className="w-3 h-3" /> Team
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={railQuery}
+                    onChange={(e) => setRailQuery(e.target.value)}
+                    placeholder="Search teams or chats..."
+                    className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:border-[#2563EB] focus:bg-white"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <PhoneCall className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                    Team Call Rooms
+                  </span>
+                </div>
+                {selectedTeam && isMemberOrSupervisor && activeUser.level !== 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateMeetingModal(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#2563EB] text-white text-[11px] font-semibold hover:bg-[#1D4ED8] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Meeting
+                  </button>
+                )}
               </div>
-              {canCreateTeam && (
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(true)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#2563EB] text-white text-[11px] font-semibold hover:bg-[#1D4ED8] cursor-pointer"
-                  title="Create Work Team"
-                >
-                  <Plus className="w-3 h-3" /> Team
-                </button>
-              )}
-            </div>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={railQuery}
-                onChange={(e) => setRailQuery(e.target.value)}
-                placeholder="Search teams or chats..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:border-[#2563EB] focus:bg-white"
-              />
-            </div>
+            )}
           </div>
 
+          {workspaceArea === 'chat' ? (
           <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
             {/* DIRECT MESSAGES (1:1 Chat) */}
             <div className="space-y-1">
@@ -543,9 +624,278 @@ export function TeamsWorkspaceView({
               })}
             </div>
           </div>
+          ) : (
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+            <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Select Team ({visibleTeams.length})
+            </div>
+            {visibleTeams.map((team) => {
+              const tMeetings = team.meetings || [];
+              const tLive = tMeetings.filter((m) => m.status === 'Live');
+              const isSelected = selectedTeam?.id === team.id;
+              return (
+                <button
+                  key={team.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedTeamId(team.id);
+                    if (activeMeeting && !tMeetings.some((m) => m.id === activeMeeting.id)) {
+                      setActiveMeetingId(null);
+                    }
+                  }}
+                  className={`w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1 ${
+                    isSelected
+                      ? 'bg-white border-[#2563EB] ring-1 ring-[#2563EB]/20 shadow-2xs'
+                      : 'bg-white/70 border-slate-200 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 truncate">{team.name}</span>
+                    {tLive.length > 0 ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold uppercase shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                        Live
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                        {tMeetings.length}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 flex items-center justify-between">
+                    <span>{team.centre}</span>
+                    <span>{team.members.length} members</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          )}
         </aside>
 
-        {/* CENTER STAGE: Clean Conversation Workspace */}
+        {/* CENTER STAGE: Separate Chat Workspace OR Dedicated Live Calls Lobby */}
+        {workspaceArea === 'calls' ? (
+          <div className="flex-1 flex flex-col min-w-0 bg-[#F8FAFC]">
+            {selectedTeam ? (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                {/* Calls Header */}
+                <div className="bg-white border-b border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <Video className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {selectedTeam.name} — Live Calls &amp; Meetings
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {selectedTeam.members.length} team members · Embedded Jitsi rooms inside the website
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50/70 border border-blue-200 text-xs">
+                      <UserCheck className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                      <span className="text-[11px] font-semibold text-slate-600 hidden sm:inline">Call as:</span>
+                      <select
+                        value={activeUser.id}
+                        onChange={(e) => onSwitchUser(e.target.value)}
+                        aria-label="Switch active login inside calls"
+                        className="bg-transparent text-xs font-bold text-[#1D4ED8] focus:outline-none cursor-pointer max-w-[165px]"
+                      >
+                        {hierarchy.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            L{h.level} · {h.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {isMemberOrSupervisor && activeUser.level !== 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleInstantMeetNow(selectedTeam)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <PhoneCall className="w-3.5 h-3.5" />
+                          <span>Meet Now</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateMeetingModal(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Create Team Meeting</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live & Scheduled Meetings Lobby */}
+                <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                  {teamMeetings.length === 0 ? (
+                    <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center space-y-3">
+                      <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+                        <Video className="w-6 h-6" />
+                      </div>
+                      <div className="text-sm font-bold text-slate-900">
+                        No live or scheduled calls for {selectedTeam.name}
+                      </div>
+                      <p className="text-xs text-slate-500 max-w-md mx-auto">
+                        Start an instant live call or schedule a team meeting. All audio, video, and screen sharing stay inside this window via Jitsi.
+                      </p>
+                      {isMemberOrSupervisor && activeUser.level !== 1 && (
+                        <div className="flex items-center justify-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleInstantMeetNow(selectedTeam)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <PhoneCall className="w-3.5 h-3.5" />
+                            Meet Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCreateMeetingModal(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Schedule Meeting
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {teamMeetings.map((mtg) => {
+                        const host = peopleById[mtg.createdById];
+                        const isLive = mtg.status === 'Live';
+                        const isEnded = mtg.status === 'Ended';
+                        const reports = mtg.reports || [];
+                        return (
+                          <div
+                            key={mtg.id}
+                            className={`rounded-xl bg-white border p-4 space-y-3 ${
+                              isLive ? 'border-emerald-300 ring-1 ring-emerald-200 shadow-xs' : 'border-slate-200'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                              <div className="space-y-1.5 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                      isLive
+                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        : isEnded
+                                          ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                                          : 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
+                                    }`}
+                                  >
+                                    {isLive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />}
+                                    {isLive ? 'Live Call' : mtg.status}
+                                  </span>
+                                  <span className="text-sm font-bold text-slate-900">{mtg.title}</span>
+                                </div>
+                                <p className="text-xs text-slate-600">{mtg.agenda}</p>
+                                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Calendar className="w-3 h-3" /> {mtg.scheduledFor}
+                                  </span>
+                                  <span>Host: <strong className="text-slate-700">{host?.name}</strong></span>
+                                  <span className="font-mono-tabular">Room: {mtg.roomName}</span>
+                                  <span className="font-mono-tabular">{mtg.attendees?.length || 1} participant(s)</span>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {!isEnded && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleJoinMeeting(mtg, selectedTeam)}
+                                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer ${
+                                      isLive ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
+                                    }`}
+                                  >
+                                    <Video className="w-3.5 h-3.5" />
+                                    {isLive ? 'Join Fullscreen Call' : 'Start Fullscreen Call'}
+                                  </button>
+                                )}
+                                {isMemberOrSupervisor && activeUser.level !== 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setReportTargetMeeting(mtg)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] cursor-pointer"
+                                  >
+                                    <FileText className="w-3.5 h-3.5 text-[#2563EB]" />
+                                    <span>Submit Report</span>
+                                  </button>
+                                )}
+                                {!isEnded && (activeUser.level <= 3 || mtg.createdById === activeUser.id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onEndTeamMeeting?.(selectedTeam.id, mtg.id)}
+                                    className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    End Call
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {reports.length > 0 && (
+                              <div className="pt-3 border-t border-slate-100 space-y-2">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                  Submitted Section / Session Reports ({reports.length})
+                                </div>
+                                <div className="space-y-2">
+                                  {reports.map((rep) => {
+                                    const author = peopleById[rep.authorId];
+                                    return (
+                                      <div
+                                        key={rep.id}
+                                        className="rounded-lg bg-[#F8FAFC] border border-slate-200 px-3 py-2.5 text-xs space-y-1"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2">
+                                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                            <span className="font-bold text-slate-900">{rep.sectionLabel}</span>
+                                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#1D4ED8] text-[10px] font-semibold">
+                                              {rep.stage}
+                                            </span>
+                                            <span className="font-mono-tabular text-[10px] text-slate-500">
+                                              {rep.hours}h
+                                            </span>
+                                          </div>
+                                          <span className="text-[10px] text-slate-500 font-mono-tabular">
+                                            {author?.name} · {rep.time}
+                                          </span>
+                                        </div>
+                                        <p className="text-slate-700">{rep.summary}</p>
+                                        {rep.actionItems && (
+                                          <p className="text-[11px] text-slate-500">
+                                            <strong>Action Items:</strong> {rep.actionItems}
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
         <div className="flex-1 flex flex-col min-w-0 bg-[#F8FAFC]">
           {/* Chat Header */}
           <div className="bg-white border-b border-slate-200 px-5 pt-3 pb-2.5 flex flex-col gap-2 shrink-0">
@@ -626,34 +976,6 @@ export function TeamsWorkspaceView({
                   <Search className="w-3.5 h-3.5" />
                 </button>
 
-                {/* Team Meeting Actions */}
-                {chatMode === 'channel' && selectedTeam && (
-                  <>
-                    {liveMeetings.length > 0 && !activeMeeting && (
-                      <button
-                        type="button"
-                        onClick={() => handleJoinMeeting(liveMeetings[0])}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer transition-colors"
-                        title={`Join live meeting: ${liveMeetings[0].title}`}
-                      >
-                        <Video className="w-3.5 h-3.5" />
-                        <span>Join Live Meeting</span>
-                      </button>
-                    )}
-                    {isMemberOrSupervisor && activeUser.level !== 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowCreateMeetingModal(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-xs font-semibold text-indigo-800 cursor-pointer transition-colors"
-                        title="Create an in-app Jitsi meeting for this team"
-                      >
-                        <Video className="w-3.5 h-3.5 text-indigo-700" />
-                        <span className="hidden md:inline">New Meeting</span>
-                      </button>
-                    )}
-                  </>
-                )}
-
                 {/* Add # Hashtag Channel shortcut in Header */}
                 {chatMode === 'channel' && selectedTeam && activeUser.level !== 1 && (
                   <button
@@ -719,12 +1041,6 @@ export function TeamsWorkspaceView({
                 {[
                   { id: 'posts', label: 'Chat & Posts', icon: MessageSquare },
                   {
-                    id: 'meetings',
-                    label: `Meetings (${teamMeetings.length})`,
-                    icon: Video,
-                    liveBadge: liveMeetings.length > 0,
-                  },
-                  {
                     id: 'tasks',
                     label: `Assigned Tasks (${selectedTeam.taskIds.length})`,
                     icon: FolderKanban,
@@ -736,15 +1052,12 @@ export function TeamsWorkspaceView({
                   },
                 ].map((tab) => {
                   const Icon = tab.icon;
-                  const active = channelTab === tab.id && !activeMeeting;
+                  const active = channelTab === tab.id;
                   return (
                     <button
                       key={tab.id}
                       type="button"
-                      onClick={() => {
-                        setChannelTab(tab.id);
-                        if (activeMeeting) setActiveMeetingId(null);
-                      }}
+                      onClick={() => setChannelTab(tab.id)}
                       className={`inline-flex items-center gap-1.5 pb-2.5 pt-1 border-b-2 font-semibold transition-colors cursor-pointer ${
                         active
                           ? 'border-[#2563EB] text-[#2563EB]'
@@ -753,9 +1066,6 @@ export function TeamsWorkspaceView({
                     >
                       <Icon className="w-3.5 h-3.5" />
                       <span>{tab.label}</span>
-                      {tab.liveBadge && (
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      )}
                     </button>
                   );
                 })}
@@ -763,97 +1073,8 @@ export function TeamsWorkspaceView({
             )}
           </div>
 
-          {/* IN-APP EMBEDDED JITSI MEETING STAGE + SIMULTANEOUS GROUP CHAT */}
-          {chatMode === 'channel' && selectedTeam && activeMeeting ? (
-            <div className="flex-1 flex flex-col xl:flex-row min-h-0 overflow-hidden">
-              <JitsiMeetingEmbed
-                meeting={activeMeeting}
-                team={selectedTeam}
-                activeUser={activeUser}
-                showSideChat={showSideChat}
-                onToggleSideChat={() => setShowSideChat((v) => !v)}
-                onLeaveMeeting={() => setActiveMeetingId(null)}
-                onEndMeeting={
-                  activeUser.level <= 3 || activeMeeting.createdById === activeUser.id
-                    ? () => {
-                        onEndTeamMeeting?.(selectedTeam.id, activeMeeting.id);
-                        setActiveMeetingId(null);
-                      }
-                    : null
-                }
-              />
-
-              {/* Simultaneous Team Group Chat Beside the Live Meeting */}
-              {showSideChat && (
-                <div className="w-full xl:w-88 border-t xl:border-t-0 xl:border-l border-slate-200 bg-white flex flex-col min-h-[240px] max-h-[340px] xl:max-h-none shrink-0">
-                  <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Hash className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-                      <span className="text-xs font-bold text-slate-900 truncate">
-                        {activeChannel} Group Chat
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono-tabular text-slate-500">
-                      {rawChannelMessages.length} msgs
-                    </span>
-                  </div>
-
-                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#F8FAFC]">
-                    {rawChannelMessages.map((m) => {
-                      const sender = peopleById[m.senderId];
-                      const isMine = m.senderId === activeUser.id;
-                      return (
-                        <div
-                          key={m.id}
-                          className={`rounded-lg border p-2.5 text-xs space-y-1 ${
-                            isMine ? 'bg-blue-50/70 border-blue-200' : 'bg-white border-slate-200'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-900 truncate">
-                              {sender?.name}
-                            </span>
-                            <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
-                              {m.time}
-                            </span>
-                          </div>
-                          {m.subject && (
-                            <div className="font-semibold text-slate-800">{m.subject}</div>
-                          )}
-                          <p className="text-slate-700 leading-relaxed">{renderMessageText(m.text)}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {canPost && (
-                    <form
-                      onSubmit={handleSend}
-                      className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0"
-                    >
-                      <input
-                        type="text"
-                        value={msgText}
-                        onChange={(e) => setMsgText(e.target.value)}
-                        placeholder={`Chat in #${activeChannel} during meeting...`}
-                        className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:outline-none focus:border-[#2563EB]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!msgText.trim()}
-                        className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : null}
-
           {/* Pinned Banner in Channel Mode */}
-          {!activeMeeting && chatMode === 'channel' && channelTab === 'posts' && pinnedMessages.length > 0 && (
+          {chatMode === 'channel' && channelTab === 'posts' && pinnedMessages.length > 0 && (
             <div className="bg-amber-50/80 border-b border-amber-200 px-5 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Pin className="w-3.5 h-3.5 text-amber-700 shrink-0" />
@@ -933,7 +1154,7 @@ export function TeamsWorkspaceView({
           )}
 
           {/* TEAM CHANNEL POSTS FEED */}
-          {!activeMeeting && chatMode === 'channel' && channelTab === 'posts' && selectedTeam && (
+          {chatMode === 'channel' && channelTab === 'posts' && selectedTeam && (
             <div className="flex-1 overflow-y-auto p-5 space-y-3.5">
               {channelMessages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center py-12">
@@ -956,9 +1177,6 @@ export function TeamsWorkspaceView({
                   const tagMeta = MESSAGE_TAGS.find((t) => t.id === m.tag) || MESSAGE_TAGS[0];
                   const attachedTask = m.attachedTaskId
                     ? tasks.find((t) => t.id === m.attachedTaskId)
-                    : null;
-                  const linkedMeeting = m.meetingId
-                    ? (selectedTeam.meetings || []).find((mtg) => mtg.id === m.meetingId)
                     : null;
                   const replies = m.replies || [];
                   const reactions = m.reactions || {};
@@ -1061,39 +1279,6 @@ export function TeamsWorkspaceView({
                         <p className="text-[13px] text-slate-700 leading-relaxed pl-10">
                           {renderMessageText(m.text)}
                         </p>
-
-                        {/* Embedded Team Meeting Card inside Chat */}
-                        {linkedMeeting && (
-                          <div className="ml-10 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                                <Video className="w-4 h-4" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-slate-900 truncate">
-                                  {linkedMeeting.title}
-                                </div>
-                                <div className="text-[11px] text-slate-600">
-                                  {linkedMeeting.scheduledFor} · {linkedMeeting.attendees?.length || 1} joined · Embedded Jitsi Room
-                                </div>
-                              </div>
-                            </div>
-                            {linkedMeeting.status === 'Ended' ? (
-                              <span className="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-[11px] font-semibold">
-                                Meeting Ended
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleJoinMeeting(linkedMeeting)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
-                              >
-                                <Play className="w-3 h-3" />
-                                Join In-App Meeting
-                              </button>
-                            )}
-                          </div>
-                        )}
 
                         {/* File + Task Attachments */}
                         {(m.attachment || attachedTask) && (
@@ -1204,123 +1389,8 @@ export function TeamsWorkspaceView({
             </div>
           )}
 
-          {/* TEAM MEETINGS TAB */}
-          {!activeMeeting && chatMode === 'channel' && channelTab === 'meetings' && selectedTeam && (
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    In-App Team Meetings — {selectedTeam.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Create and join Jitsi video discussions directly inside StrataFlow while keeping team chat open alongside.
-                  </p>
-                </div>
-                {isMemberOrSupervisor && activeUser.level !== 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateMeetingModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Create Team Meeting
-                  </button>
-                )}
-              </div>
-
-              {teamMeetings.length === 0 ? (
-                <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-3">
-                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
-                    <Video className="w-5 h-5" />
-                  </div>
-                  <div className="text-sm font-bold text-slate-900">No meetings scheduled for this team yet</div>
-                  <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    Any team staff member or supervisor can create a meeting to start a live Jitsi discussion without leaving the app.
-                  </p>
-                  {isMemberOrSupervisor && activeUser.level !== 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateMeetingModal(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                      Start First Team Meeting
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {teamMeetings.map((mtg) => {
-                    const host = peopleById[mtg.createdById];
-                    const isLive = mtg.status === 'Live';
-                    const isEnded = mtg.status === 'Ended';
-                    return (
-                      <div
-                        key={mtg.id}
-                        className={`rounded-xl bg-white border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                          isLive ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200'
-                        }`}
-                      >
-                        <div className="space-y-1.5 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                isLive
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : isEnded
-                                    ? 'bg-slate-100 text-slate-600 border border-slate-200'
-                                    : 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
-                              }`}
-                            >
-                              {isLive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />}
-                              {mtg.status}
-                            </span>
-                            <span className="text-sm font-bold text-slate-900">{mtg.title}</span>
-                          </div>
-                          <p className="text-xs text-slate-600">{mtg.agenda}</p>
-                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
-                            <span className="inline-flex items-center gap-1">
-                              <Calendar className="w-3 h-3" /> {mtg.scheduledFor}
-                            </span>
-                            <span>Host: <strong className="text-slate-700">{host?.name}</strong></span>
-                            <span className="font-mono-tabular">#{mtg.channel || 'General'}</span>
-                            <span className="font-mono-tabular">{mtg.attendees?.length || 1} participant(s)</span>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {!isEnded && (
-                            <button
-                              type="button"
-                              onClick={() => handleJoinMeeting(mtg)}
-                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold text-white cursor-pointer ${
-                                isLive ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
-                              }`}
-                            >
-                              <Video className="w-3.5 h-3.5" />
-                              {isLive ? 'Join In-App Now' : 'Start & Join In-App'}
-                            </button>
-                          )}
-                          {!isEnded && (activeUser.level <= 3 || mtg.createdById === activeUser.id) && (
-                            <button
-                              type="button"
-                              onClick={() => onEndTeamMeeting?.(selectedTeam.id, mtg.id)}
-                              className="px-3 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-                            >
-                              End
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
           {/* ASSIGNED TASKS TAB */}
-          {!activeMeeting && chatMode === 'channel' && channelTab === 'tasks' && selectedTeam && (
+          {chatMode === 'channel' && channelTab === 'tasks' && selectedTeam && (
             <div className="flex-1 overflow-y-auto p-5 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Deliverables Assigned to {selectedTeam.name}
@@ -1361,7 +1431,7 @@ export function TeamsWorkspaceView({
           )}
 
           {/* MEMBERS & ROLES TAB */}
-          {!activeMeeting && chatMode === 'channel' && channelTab === 'members' && selectedTeam && (
+          {chatMode === 'channel' && channelTab === 'members' && selectedTeam && (
             <div className="flex-1 overflow-y-auto p-5 space-y-3">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Squad Roster &amp; Workload Allocation
@@ -1406,7 +1476,7 @@ export function TeamsWorkspaceView({
           )}
 
           {/* COMPLETE COMPOSER (Channel Posts & Direct Messages) */}
-          {!activeMeeting && (chatMode === 'dm' || channelTab === 'posts') && (
+          {(chatMode === 'dm' || channelTab === 'posts') && (
             canPost ? (
               <form
                 onSubmit={handleSend}
@@ -1629,9 +1699,10 @@ export function TeamsWorkspaceView({
             )
           )}
         </div>
+        )}
 
         {/* OPTIONAL RIGHT INFO DRAWER (Hidden by default so chat stays roomy) */}
-        {chatMode === 'channel' && selectedTeam && showInfoPane && (
+        {workspaceArea === 'chat' && chatMode === 'channel' && selectedTeam && showInfoPane && (
           <aside className="hidden xl:flex w-72 border-l border-slate-200 bg-white flex-col overflow-y-auto shrink-0 p-4 space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -1718,19 +1789,150 @@ export function TeamsWorkspaceView({
         )}
       </div>
 
+      {/* ★ FULL-SCREEN IN-APP JITSI MEETING OVERLAY */}
+      {activeMeeting && selectedTeam && (
+        <div
+          ref={fullscreenMeetingRef}
+          className="fixed inset-0 z-50 bg-slate-950 flex flex-col xl:flex-row overflow-hidden"
+        >
+          <JitsiMeetingEmbed
+            meeting={activeMeeting}
+            team={selectedTeam}
+            activeUser={activeUser}
+            showSideChat={showSideChat}
+            onToggleSideChat={() => setShowSideChat((v) => !v)}
+            onOpenReportModal={
+              isMemberOrSupervisor && activeUser.level !== 1
+                ? () => setReportTargetMeeting(activeMeeting)
+                : null
+            }
+            onLeaveMeeting={() => {
+              if (document.fullscreenElement) {
+                document.exitFullscreen?.().catch(() => {});
+              }
+              setActiveMeetingId(null);
+            }}
+            onEndMeeting={
+              activeUser.level <= 3 || activeMeeting.createdById === activeUser.id
+                ? () => {
+                    if (document.fullscreenElement) {
+                      document.exitFullscreen?.().catch(() => {});
+                    }
+                    onEndTeamMeeting?.(selectedTeam.id, activeMeeting.id);
+                    setActiveMeetingId(null);
+                  }
+                : null
+            }
+            fullscreenTargetRef={fullscreenMeetingRef}
+          />
+
+          {showSideChat && (
+            <div className="w-full xl:w-96 border-t xl:border-t-0 xl:border-l border-slate-800 bg-white flex flex-col min-h-[240px] max-h-[340px] xl:max-h-none shrink-0">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Hash className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {selectedTeam.name} · #{activeChannel}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSideChat(false)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#F8FAFC]">
+                {rawChannelMessages.map((m) => {
+                  const sender = peopleById[m.senderId];
+                  const isMine = m.senderId === activeUser.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-lg border p-2.5 text-xs space-y-1 ${
+                        isMine ? 'bg-blue-50/70 border-blue-200' : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 truncate">{sender?.name}</span>
+                        <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                          {m.time}
+                        </span>
+                      </div>
+                      {m.subject && <div className="font-semibold text-slate-800">{m.subject}</div>}
+                      <p className="text-slate-700 leading-relaxed">{renderMessageText(m.text)}</p>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {selectedTeam && activeUser.level !== 1 && isMemberOrSupervisor && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!msgText.trim()) return;
+                    onSendTeamMessage(selectedTeam.id, {
+                      channel: activeChannel,
+                      senderId: activeUser.id,
+                      subject: '',
+                      tag: 'Discussion',
+                      attachedTaskId: null,
+                      attachment: null,
+                      text: msgText.trim(),
+                    });
+                    setMsgText('');
+                  }}
+                  className="p-2.5 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0"
+                >
+                  <input
+                    type="text"
+                    value={msgText}
+                    onChange={(e) => setMsgText(e.target.value)}
+                    placeholder={`Message #${activeChannel}...`}
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:outline-none focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!msgText.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ★ Submit Section / Session Report Modal */}
+      {reportTargetMeeting && selectedTeam && (
+        <SubmitMeetingReportModal
+          team={selectedTeam}
+          meeting={reportTargetMeeting}
+          tasks={tasks}
+          activeUser={activeUser}
+          onClose={() => setReportTargetMeeting(null)}
+          onSubmit={(payload) => {
+            onSubmitMeetingReport?.(selectedTeam.id, reportTargetMeeting.id, payload);
+            setReportTargetMeeting(null);
+          }}
+        />
+      )}
+
       {/* ★ Create Team Meeting Modal (In-App Jitsi) */}
       {showCreateMeetingModal && selectedTeam && (
         <CreateTeamMeetingModal
           team={selectedTeam}
-          activeChannel={activeChannel}
-          channels={teamChannels}
           onClose={() => setShowCreateMeetingModal(false)}
           onCreate={(payload) => {
             const created = onCreateTeamMeeting?.(selectedTeam.id, payload);
             setShowCreateMeetingModal(false);
+            setWorkspaceArea('calls');
             if (created && payload.startNow) {
               setActiveMeetingId(created.id);
-              setChatMode('channel');
             }
           }}
         />
@@ -1973,10 +2175,9 @@ function CreateTeamModal({ activeUser, hierarchy, tasks, onClose, onCreate }) {
   );
 }
 
-function CreateTeamMeetingModal({ team, activeChannel, channels, onClose, onCreate }) {
+function CreateTeamMeetingModal({ team, onClose, onCreate }) {
   const [title, setTitle] = useState('');
   const [agenda, setAgenda] = useState('');
-  const [channel, setChannel] = useState(activeChannel || 'General');
   const [startNow, setStartNow] = useState(true);
   const [scheduledFor, setScheduledFor] = useState('Today · 16:30');
 
@@ -1986,7 +2187,6 @@ function CreateTeamMeetingModal({ team, activeChannel, channels, onClose, onCrea
     onCreate({
       title: title.trim(),
       agenda: agenda.trim(),
-      channel,
       startNow,
       scheduledFor: scheduledFor.trim() || 'Today · 16:30',
     });
@@ -2004,9 +2204,9 @@ function CreateTeamMeetingModal({ team, activeChannel, channels, onClose, onCrea
               <Video className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Create Team Meeting (In-App Jitsi)</h2>
+              <h2 className="text-sm font-bold text-slate-900">Create Live Call / Team Meeting</h2>
               <p className="text-[11px] text-slate-500">
-                For <strong>{team.name}</strong> · Opens directly inside the website
+                For <strong>{team.name}</strong> · Opens in the Live Calls workspace
               </p>
             </div>
           </div>
@@ -2034,37 +2234,21 @@ function CreateTeamMeetingModal({ team, activeChannel, channels, onClose, onCrea
               rows={2}
               value={agenda}
               onChange={(e) => setAgenda(e.target.value)}
-              placeholder="Topics, deliverables, or blockers to resolve in this meeting..."
+              placeholder="Topics, deliverables, or blockers to resolve in this call..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Post Invite to Channel</label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-              >
-                {channels.map((ch) => (
-                  <option key={ch} value={ch}>
-                    #{ch}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Timing</label>
-              <select
-                value={startNow ? 'now' : 'later'}
-                onChange={(e) => setStartNow(e.target.value === 'now')}
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
-              >
-                <option value="now">Start Instantly (Join Right Away)</option>
-                <option value="later">Schedule for Later Today</option>
-              </select>
-            </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Call Timing</label>
+            <select
+              value={startNow ? 'now' : 'later'}
+              onChange={(e) => setStartNow(e.target.value === 'now')}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+            >
+              <option value="now">Start Live Call Now (Join Immediately)</option>
+              <option value="later">Schedule for Later Today</option>
+            </select>
           </div>
 
           {!startNow && (
@@ -2093,7 +2277,196 @@ function CreateTeamMeetingModal({ team, activeChannel, channels, onClose, onCrea
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
             >
               <Video className="w-3.5 h-3.5" />
-              <span>{startNow ? 'Create & Join In-App' : 'Schedule & Post to Chat'}</span>
+              <span>{startNow ? 'Start & Join Live Call' : 'Schedule in Live Calls'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SubmitMeetingReportModal({ team, meeting, tasks, activeUser, onClose, onSubmit }) {
+  const teamTasks = (team.taskIds || [])
+    .map((tid) => tasks.find((t) => t.id === tid))
+    .filter(Boolean);
+  const availableTasks = teamTasks.length
+    ? teamTasks
+    : tasks.filter((t) => t.assigneeId === activeUser.id || t.centre === activeUser.centre);
+
+  const [taskId, setTaskId] = useState(availableTasks[0]?.id || '');
+  const [sectionLabel, setSectionLabel] = useState('');
+  const [stage, setStage] = useState(availableTasks[0]?.stage || 'Execution');
+  const [hours, setHours] = useState('1.5');
+  const [summary, setSummary] = useState('');
+  const [actionItems, setActionItems] = useState('');
+  const [syncToDailyReport, setSyncToDailyReport] = useState(activeUser.level === 4);
+
+  const handleTaskChange = (nextId) => {
+    setTaskId(nextId);
+    const matched = availableTasks.find((t) => t.id === nextId);
+    if (matched) setStage(matched.stage);
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!summary.trim()) return;
+    onSubmit({
+      taskId,
+      sectionLabel: sectionLabel.trim() || availableTasks.find((t) => t.id === taskId)?.title || meeting.title,
+      stage,
+      hours: Number(hours) || 1,
+      summary: summary.trim(),
+      actionItems: actionItems.trim(),
+      syncToDailyReport,
+    });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/55 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#2563EB] text-white flex items-center justify-center">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Submit Section / Session Report</h2>
+              <p className="text-[11px] text-slate-500">
+                For <strong>{meeting.title}</strong> ({team.name})
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/60 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Linked Task / Section
+              </label>
+              <select
+                value={taskId}
+                onChange={(e) => handleTaskChange(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                {availableTasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+                <option value="">General Team Section</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Custom Section Title (Optional)
+              </label>
+              <input
+                type="text"
+                value={sectionLabel}
+                onChange={(e) => setSectionLabel(e.target.value)}
+                placeholder="e.g., Board #3 Shunt Trip Review"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Workflow Stage</label>
+              <select
+                value={stage}
+                onChange={(e) => setStage(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                {WORKFLOW_STAGES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Duration (Hours)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                max="12"
+                value={hours}
+                onChange={(e) => setHours(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono-tabular"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Section Discussion Summary &amp; Outcomes
+            </label>
+            <textarea
+              rows={3}
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              placeholder="Summarize what was covered, verified, or decided in this section..."
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Action Items / Next Steps
+            </label>
+            <input
+              type="text"
+              value={actionItems}
+              onChange={(e) => setActionItems(e.target.value)}
+              placeholder="e.g., Upload final CAD tolerance sheet before 5 PM"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+            />
+          </div>
+
+          {activeUser.level === 4 && (
+            <label className="flex items-center gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncToDailyReport}
+                onChange={(e) => setSyncToDailyReport(e.target.checked)}
+                className="rounded border-slate-300 text-[#2563EB]"
+              />
+              <span>Also submit this section report to Today&apos;s Daily Reports (L3 review queue)</span>
+            </label>
+          )}
+
+          <div className="pt-2 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Submit Report</span>
             </button>
           </div>
         </form>

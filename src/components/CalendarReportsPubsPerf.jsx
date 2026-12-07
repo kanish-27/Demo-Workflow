@@ -12,7 +12,9 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Send,
   Star,
+  X,
 } from 'lucide-react';
 import {
   extractDoi,
@@ -284,14 +286,28 @@ export function CalendarView({ activeUser, tasks, dailyLogs, onOpenDay }) {
 export function DailyReportsView({
   activeUser,
   hierarchy,
+  tasks = [],
   dailyLogs,
   onViewDay,
   onReviewDailyReport,
+  onSubmitSectionReport,
 }) {
   const [statusFilter, setStatusFilter] = useState('All');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [applied, setApplied] = useState({ status: 'All', from: '', to: '' });
+  const [showSectionModal, setShowSectionModal] = useState(false);
+
+  const myTasks = tasks.filter(
+    (t) => t.assigneeId === activeUser.id || t.centre === activeUser.centre
+  );
+  const [secTaskId, setSecTaskId] = useState(myTasks[0]?.id || '');
+  const [secLabel, setSecLabel] = useState('');
+  const [secStage, setSecStage] = useState(myTasks[0]?.stage || 'Execution');
+  const [secHours, setSecHours] = useState('1.5');
+  const [secSummary, setSecSummary] = useState('');
+  const [secNextPlan, setSecNextPlan] = useState('');
+  const [secBlocker, setSecBlocker] = useState('');
 
   const peopleById = Object.fromEntries(hierarchy.map((p) => [p.id, p]));
   const isManager = activeUser.level <= 3;
@@ -324,7 +340,24 @@ export function DailyReportsView({
           <h1 className="text-xl font-bold text-[#0F172A]">Daily reports</h1>
           <p className="text-xs text-slate-500 mt-0.5">Submitted reports and hierarchy review status</p>
         </div>
-        {isManager && <StarBadge label="★ L2/L3 Inline Approve & Return Queue Active" />}
+        {isManager ? (
+          <StarBadge label="★ L2/L3 Inline Approve & Return Queue Active" />
+        ) : (
+          onSubmitSectionReport && (
+            <button
+              type="button"
+              onClick={() => {
+                setSecTaskId(myTasks[0]?.id || '');
+                setSecStage(myTasks[0]?.stage || 'Execution');
+                setShowSectionModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Submit Section Report</span>
+            </button>
+          )
+        )}
       </div>
 
       {/* Filters */}
@@ -467,6 +500,175 @@ export function DailyReportsView({
           </table>
         </div>
       </div>
+
+      {showSectionModal && onSubmitSectionReport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          onClick={() => setShowSectionModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-[#0F172A]">Submit Section Report</h2>
+                <p className="text-[11px] text-slate-500">
+                  Submits directly for today ({formatDisplayDate(DEMO_TODAY)}) to your L3 Centre Head
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSectionModal(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/60 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!secSummary.trim()) return;
+                onSubmitSectionReport({
+                  taskId: secTaskId,
+                  sectionLabel: secLabel,
+                  stage: secStage,
+                  hours: secHours,
+                  summary: secSummary,
+                  nextDayPlan: secNextPlan,
+                  blocker: secBlocker,
+                });
+                setSecLabel('');
+                setSecSummary('');
+                setSecNextPlan('');
+                setSecBlocker('');
+                setShowSectionModal(false);
+              }}
+              className="p-6 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Task / Section
+                  </label>
+                  <select
+                    value={secTaskId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSecTaskId(nextId);
+                      const t = myTasks.find((x) => x.id === nextId);
+                      if (t) setSecStage(t.stage);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs bg-white"
+                  >
+                    {myTasks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}
+                      </option>
+                    ))}
+                    <option value="">General Section</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Section Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={secLabel}
+                    onChange={(e) => setSecLabel(e.target.value)}
+                    placeholder="e.g., Literature Review · Sec 2"
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Stage</label>
+                  <select
+                    value={secStage}
+                    onChange={(e) => setSecStage(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs bg-white"
+                  >
+                    {WORKFLOW_STAGES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Hours</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    max="12"
+                    value={secHours}
+                    onChange={(e) => setSecHours(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs font-mono-tabular"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Work Completed / Report Summary
+                </label>
+                <textarea
+                  rows={3}
+                  value={secSummary}
+                  onChange={(e) => setSecSummary(e.target.value)}
+                  placeholder="Describe completed work for this section..."
+                  className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-sm"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Next Plan (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={secNextPlan}
+                    onChange={(e) => setSecNextPlan(e.target.value)}
+                    placeholder="Next milestone"
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Blocker (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={secBlocker}
+                    onChange={(e) => setSecBlocker(e.target.value)}
+                    placeholder="Flag blocker to L3"
+                    className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] text-xs"
+                  />
+                </div>
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSectionModal(false)}
+                  className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Submit Report</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

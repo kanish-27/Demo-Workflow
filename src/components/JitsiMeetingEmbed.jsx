@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  FileText,
   KeyRound,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   PhoneOff,
   Settings2,
   Users,
@@ -96,8 +99,10 @@ export default function JitsiMeetingEmbed({
   activeUser,
   showSideChat,
   onToggleSideChat,
+  onOpenReportModal,
   onLeaveMeeting,
   onEndMeeting,
+  fullscreenTargetRef,
 }) {
   const containerRef = useRef(null);
   const apiRef = useRef(null);
@@ -113,6 +118,25 @@ export default function JitsiMeetingEmbed({
   const [participantCount, setParticipantCount] = useState(1);
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onFsChange = () => setIsBrowserFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleBrowserFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await (fullscreenTargetRef?.current || containerRef.current)?.requestFullscreen?.();
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {
+      // Ignore if browser blocks fullscreen without direct gesture
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -372,6 +396,27 @@ export default function JitsiMeetingEmbed({
           >
             <MessageSquare className="w-3.5 h-3.5" />
             <span>{showSideChat ? 'Hide Chat' : 'Group Chat'}</span>
+          </button>
+
+          {onOpenReportModal && (
+            <button
+              type="button"
+              onClick={onOpenReportModal}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 text-[11px] font-semibold cursor-pointer"
+              title="Submit section / session report"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Submit Report</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleToggleBrowserFullscreen}
+            className="p-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            title={isBrowserFullscreen ? 'Exit Browser Fullscreen' : 'Browser Fullscreen'}
+          >
+            {isBrowserFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
 
           <button
