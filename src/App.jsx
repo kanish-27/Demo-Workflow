@@ -477,6 +477,7 @@ export default function App() {
       taskIds: finalTaskIds,
       channels: ['General', 'Stage Handoffs', 'Blockers & Approvals'],
       objective,
+      meetings: [],
       members,
       messages: [
         {
@@ -576,6 +577,95 @@ export default function App() {
     );
     notify(`Created channel #${cleaned}.`);
     return cleaned;
+  };
+
+  const handleCreateTeamMeeting = (teamId, { title, agenda, scheduledFor, startNow, channel }) => {
+    const nowTime = new Date().toTimeString().slice(0, 5);
+    const meetingId = `mtg-${Date.now()}`;
+    const safeSlug = teamId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 18);
+    const roomName = `StrataFlow-${safeSlug}-${Date.now().toString(36)}`;
+    const targetChannel = channel || 'General';
+    const newMeeting = {
+      id: meetingId,
+      title: title.trim(),
+      roomName,
+      status: startNow ? 'Live' : 'Scheduled',
+      scheduledFor: startNow ? `Today · ${nowTime}` : scheduledFor || `Today · ${nowTime}`,
+      createdById: activeUser.id,
+      channel: targetChannel,
+      agenda: agenda.trim() || 'Team sync and deliverable discussion.',
+      attendees: [activeUser.id],
+    };
+
+    setTeams((prev) =>
+      prev.map((team) =>
+        team.id === teamId
+          ? {
+              ...team,
+              meetings: [newMeeting, ...(team.meetings || [])],
+              messages: [
+                ...team.messages,
+                {
+                  id: `tm-${Date.now()}`,
+                  channel: targetChannel,
+                  senderId: activeUser.id,
+                  time: `Today · ${nowTime}`,
+                  subject: `Team Meeting: ${newMeeting.title}`,
+                  tag: 'Meeting',
+                  pinned: false,
+                  meetingId,
+                  attachedTaskId: null,
+                  attachment: null,
+                  text: `${activeUser.name} ${startNow ? 'started an in-app team meeting' : `scheduled a team meeting (${newMeeting.scheduledFor})`}: ${newMeeting.agenda}`,
+                  reactions: {},
+                  replies: [],
+                },
+              ],
+            }
+          : team
+      )
+    );
+    notify(`Meeting "${newMeeting.title}" posted to #${targetChannel}.`);
+    return newMeeting;
+  };
+
+  const handleJoinTeamMeeting = (teamId, meetingId, userId) => {
+    setTeams((prev) =>
+      prev.map((team) =>
+        team.id === teamId
+          ? {
+              ...team,
+              meetings: (team.meetings || []).map((m) =>
+                m.id === meetingId
+                  ? {
+                      ...m,
+                      status: m.status === 'Ended' ? 'Live' : 'Live',
+                      attendees: m.attendees?.includes(userId)
+                        ? m.attendees
+                        : [...(m.attendees || []), userId],
+                    }
+                  : m
+              ),
+            }
+          : team
+      )
+    );
+  };
+
+  const handleEndTeamMeeting = (teamId, meetingId) => {
+    setTeams((prev) =>
+      prev.map((team) =>
+        team.id === teamId
+          ? {
+              ...team,
+              meetings: (team.meetings || []).map((m) =>
+                m.id === meetingId ? { ...m, status: 'Ended' } : m
+              ),
+            }
+          : team
+      )
+    );
+    notify('Team meeting marked as ended.');
   };
 
   const handleStartOrSelectDirectChat = (peerId) => {
@@ -1079,6 +1169,9 @@ export default function App() {
             onPinTeamMessage={handlePinTeamMessage}
             onDeleteTeamMessage={handleDeleteTeamMessage}
             onCreateChannel={handleCreateChannel}
+            onCreateTeamMeeting={handleCreateTeamMeeting}
+            onJoinTeamMeeting={handleJoinTeamMeeting}
+            onEndTeamMeeting={handleEndTeamMeeting}
             onStartDirectChat={handleStartOrSelectDirectChat}
             onSendDirectMessage={handleSendDirectMessage}
             onInspectTask={setInspectedTask}

@@ -929,6 +929,19 @@ export const INITIAL_TEAMS = [
     taskIds: ['task-company-id', 'task-motor-rig', 'task-design-patents'],
     channels: ['General', 'Stage Handoffs', 'Blockers & Approvals'],
     objective: 'Co-develop agriculture weeder motor controller rig, industry vendor integration, and 5 design patent filings.',
+    meetings: [
+      {
+        id: 'mtg-weeder-1',
+        title: 'Board #3 Shunt Trip & Patent Sheet Sync',
+        roomName: 'StrataFlow-AgriWeeder-Board3Sync',
+        status: 'Live',
+        scheduledFor: 'Today · Now',
+        createdById: 'l4-tamil',
+        channel: 'General',
+        agenda: 'Walk through 18.4A oscillograms on boards #1-#3 and verify patent representation tolerances.',
+        attendees: ['l4-tamil', 'l4-karthik'],
+      },
+    ],
     members: [
       { userId: 'l4-tamil', teamRole: 'Team Lead · IP & Vendor Liaison' },
       { userId: 'l4-karthik', teamRole: 'Hardware & Motor Bench Rig' },
@@ -1016,6 +1029,19 @@ export const INITIAL_TEAMS = [
     taskIds: ['task-sem-tensile', 'task-sci-review', 'task-book-chapter'],
     channels: ['General', 'Stage Handoffs', 'Blockers & Approvals'],
     objective: 'Complete ASTM D3039 laminate characterization, SCI R1 fatigue manuscript, and book chapter documentation.',
+    meetings: [
+      {
+        id: 'mtg-leaf-1',
+        title: 'Batch B4 Calibration & R1 Figures Alignment',
+        roomName: 'StrataFlow-LeafSpring-BatchB4',
+        status: 'Scheduled',
+        scheduledFor: 'Today · 16:00',
+        createdById: 'l4-divya',
+        channel: 'General',
+        agenda: 'Coordinate ANSYS fatigue plots with Book Chapter Section 2 while UTM calibration PO is reviewed.',
+        attendees: ['l4-divya'],
+      },
+    ],
     members: [
       { userId: 'l4-divya', teamRole: 'Team Lead · Lab Testing & SCI R1' },
       { userId: 'l4-tamil', teamRole: 'Literature & Book Chapter Co-Author' },
@@ -1068,6 +1094,7 @@ export const INITIAL_TEAMS = [
     taskIds: ['task-cres-microgrid'],
     channels: ['General', 'Stage Handoffs', 'Blockers & Approvals'],
     objective: 'Joint CRES–CAMT initiative combining 25kW DC microgrid fault modeling with composite enclosure thermal specs.',
+    meetings: [],
     members: [
       { userId: 'l3-cres-head', teamRole: 'Centre Sponsor · CRES' },
       { userId: 'l4-senthil', teamRole: 'Simulink Transient Modeling' },
